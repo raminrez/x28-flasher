@@ -207,6 +207,24 @@ class PolicyTests(unittest.TestCase):
         self.assertNotIn(b'mtd',tree['etc/rc.local'][1])
         self.assertFalse(r['flashable'])
 
+    def test_2410_wireless_anchors_and_feed_selection(self):
+        js=("o.ucisection=s.section;if(hwtype=='mac80211'){o=ss.taboption('general',form.Flag,'legacy_rates'}\n"
+            "if(hwtype=='mac80211'){const mode=ss.children.find(obj=>obj.option==='mode');const bssid=ss.children.find(obj=>obj.option==='bssid');}\n"
+            "if(hwtype=='mac80211'){x}\n"
+            "else if(hwtype=='broadcom'){y}\n"
+            ".then(L.bind(function(data){this.channels={'2g':L.hasSystemFeature('hostapd','acs')?['auto','auto',{available:true}]:[],'5g':L.hasSystemFeature('hostapd','acs')?['auto','auto',{available:true}]:[],'6g':[]};m=[L.hasSystemFeature('hostapd','11ac')&&hwmodelist.ac,L.hasSystemFeature('hostapd','11ax')&&hwmodelist.ax]}));\n"
+            "o.value('ap',_('Access Point'));o.value('sta',_('Client'));o.value('adhoc',_('Ad-Hoc'));"
+            "uci.set('wireless',section_id,'network',nameval);const s=uci.get('network',name);if(s!=null&&s['.type']!='interface')return true;")
+        out=f.luci_mtwifi(js)
+        self.assertIn("const s=uci.get('network',name);if(s!=null&&(s['.type']!='interface'||uci.get('wireless',radioDev.getName(),'type')=='mtwifi'))",out)
+        self.assertIn(f.LUCI_MTWIFI_IFACE+f.LUCI_IFACE_ANCHORS[1],out)
+        self.assertIn("'2g':(mtw||L.hasSystemFeature('hostapd','acs'))?['auto','auto',{available:true}]:[],'5g':(mtw||L.hasSystemFeature('hostapd','acs'))?['auto','auto',{available:true}]:[],",out)
+        self.assertEqual(f.luci_mtwifi(out),out)  # idempotent
+        self.assertIn('packages-24.10',f.passwall_feeds({'etc/openwrt_release':(None,b"DISTRIB_RELEASE='24.10.8'\n")}))
+        self.assertIn('packages-23.05',f.passwall_feeds({'etc/openwrt_release':(None,b"DISTRIB_RELEASE='23.05.5'\n")}))
+        self.assertIn('packages-23.05',f.passwall_feeds({}))
+        with self.assertRaises(ValueError):f.passwall_feeds({'etc/openwrt_release':(None,b"DISTRIB_RELEASE='25.12.0'\n")})
+
     def test_devices_page_hides_the_kernels_virtual_devices(self):
         js=r"var iface_patterns_ignore=[/^wmaster\d+/,/^gre\d+/,/^tunl\d+/,/^lo$/];"
         out=f.luci_network(js)
@@ -339,7 +357,7 @@ class PolicyTests(unittest.TestCase):
         self.assertIn(" option localuse '1'\n",tree['etc/config/dhcp'][1].decode())
         uhttpd=tree['etc/config/uhttpd'][1].decode()
         for line in ("option max_requests '50'","option redirect_https '1'","option commonname 'x28'"):self.assertIn(line,uhttpd)
-        self.assertEqual(tree['etc/opkg/customfeeds.conf'][1].decode(),'# custom\n'+f.FEED_LINE+f.PASSWALL_FEEDS)
+        self.assertEqual(tree['etc/opkg/customfeeds.conf'][1].decode(),'# custom\n'+f.FEED_LINE+f.passwall_feeds(tree))
         key=base64.b64decode(tree['etc/opkg/keys/'+f.PASSWALL_KEY_ID][1].split(b'\n')[1])  # usign: 'Ed', key number, key
         self.assertEqual(key[2:10].hex(),f.PASSWALL_KEY_ID)
 
