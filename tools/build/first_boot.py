@@ -59,8 +59,13 @@ PASSWALL2_DEFAULT = 'usr/share/passwall2/0_default_config'
 LUCI_THEME_DEFAULT = 'etc/uci-defaults/30_luci-theme-bootstrap'
 LUCI_THEMES = (('Bootstrap','bootstrap'),('BootstrapDark','bootstrap-dark'),('BootstrapLight','bootstrap-light'))
 PASSWALL_KEY_ID = '0abda65a492b4887'
-PASSWALL_FEEDS = ''.join(f'src/gz {n} https://master.dl.sourceforge.net/project/openwrt-passwall-build/releases/packages-23.05/aarch64_generic/{n}\n'
-                         for n in ('passwall2','passwall_packages'))
+def passwall_feeds(tree):
+    release=tree.get('etc/openwrt_release',(None,b''))[1].decode()
+    version=next((line.split("'")[1] for line in release.splitlines() if line.startswith('DISTRIB_RELEASE=')),'23.05')
+    series='.'.join(version.split('.')[:2])
+    if series not in ('23.05','24.10'):raise ValueError('unsupported OpenWrt release for Passwall2: '+version)
+    return ''.join(f'src/gz {n} https://master.dl.sourceforge.net/project/openwrt-passwall-build/releases/packages-{series}/aarch64_generic/{n}\n'
+                   for n in ('passwall2','passwall_packages'))
 # mt_wifi reads these at interface up; the mtwifi handler rewrites only its keys in them (#127).
 # Stock LuCI 23.05 offers WPA only for mac80211/broadcom radios; add the modes the mtwifi handler maps (#127).
 LUCI_WIRELESS = 'www/luci-static/resources/view/network/wireless.js'
@@ -87,7 +92,8 @@ LUCI_MTWIFI_DEV = ("if(hwtype=='mtwifi'){o=ss.taboption('general',form.ListValue
                    "if(d.type=='mtwifi')uci.set('wireless',d['.name'],'country',v);});};"
                    "o.remove=function(sid){uci.sections('wireless','wifi-device').forEach(function(d){"
                    "if(d.type=='mtwifi')uci.unset('wireless',d['.name'],'country');});};}")
-LUCI_IFACE_ANCHOR = "if(hwtype=='mac80211'){var mode=ss.children[0],bssid=ss.children[5],encr;"
+LUCI_IFACE_ANCHORS = ("if(hwtype=='mac80211'){var mode=ss.children[0],bssid=ss.children[5],encr;",
+                      "if(hwtype=='mac80211'){const mode=ss.children.find(obj=>obj.option==='mode');const bssid=ss.children.find(obj=>obj.option==='bssid');")
 LUCI_MTWIFI_IFACE = ("if(hwtype=='mtwifi'){o=ss.taboption('macfilter',form.ListValue,'macfilter',_('MAC Address Filter'));"
                      "o.value('',_('disable'));o.value('allow',_('Allow listed only'));o.value('deny',_('Allow all except listed'));"
                      "o=ss.taboption('macfilter',form.DynamicList,'maclist',_('MAC-List'));o.datatype='macaddr';"
@@ -139,24 +145,27 @@ def luci_analysis(js):
 
 
 def luci_edits():
-    """(anchor, replacement) pairs that make stock wireless.js handle mtwifi radios."""
-    acs,auto="L.hasSystemFeature('hostapd','acs')","?['auto','auto',true]:[]"
+    """Groups of (anchor, replacement) alternatives that make stock wireless.js handle mtwifi radios."""
+    acs="L.hasSystemFeature('hostapd','acs')"
     modes="o.value('ap',_('Access Point'));o.value('sta',_('Client'));if(hwtype!='mtwifi'){o.value('adhoc',_('Ad-Hoc'));}"
     if not (WIFI/'x28-wifi-client.init').is_file():
         modes="o.value('ap',_('Access Point'));if(hwtype!='mtwifi'){o.value('sta',_('Client'));o.value('adhoc',_('Ad-Hoc'));}"
     join="uci.set('wireless',section_id,'network',nameval);"
-    name_check="var s=uci.get('network',name);if(s!=null&&s['.type']!='interface')"
-    unique_name="var s=uci.get('network',name);if(s!=null&&(s['.type']!='interface'||uci.get('wireless',radioDev.getName(),'type')=='mtwifi'))"
-    return [(name_check,unique_name),(LUCI_ANCHOR,LUCI_MTWIFI+LUCI_ANCHOR),
-            (LUCI_DEV_ANCHOR,LUCI_DEV_ANCHOR.replace("if(hwtype=='mac80211')",LUCI_MTWIFI_DEV+"if(hwtype=='mac80211')")),
-            (LUCI_IFACE_ANCHOR,LUCI_MTWIFI_IFACE+LUCI_IFACE_ANCHOR),
-            (LUCI_FREQ_ANCHOR,LUCI_FREQ_MTWIFI),
-            ("'2g':"+acs+auto+",'5g':"+acs+auto+",","'2g':(mtw||"+acs+")"+auto+",'5g':(mtw||"+acs+")"+auto+","),
-            ("L.hasSystemFeature('hostapd','11ac')&&hwmodelist.ac","(mtw||L.hasSystemFeature('hostapd','11ac'))&&hwmodelist.ac"),
-            ("L.hasSystemFeature('hostapd','11ax')&&hwmodelist.ax","(mtw||L.hasSystemFeature('hostapd','11ax'))&&hwmodelist.ax"),
+    # 24.10 declares `const s`; the replacement must keep the same declaration or the function redeclares s.
+    return [[(f"{d} s=uci.get('network',name);if(s!=null&&s['.type']!='interface')",
+              f"{d} s=uci.get('network',name);if(s!=null&&(s['.type']!='interface'||uci.get('wireless',radioDev.getName(),'type')=='mtwifi'))")
+             for d in ('var','const')],
+            [(LUCI_ANCHOR,LUCI_MTWIFI+LUCI_ANCHOR)],
+            [(LUCI_DEV_ANCHOR,LUCI_DEV_ANCHOR.replace("if(hwtype=='mac80211')",LUCI_MTWIFI_DEV+"if(hwtype=='mac80211')"))],
+            [(a,LUCI_MTWIFI_IFACE+a) for a in LUCI_IFACE_ANCHORS],
+            [(LUCI_FREQ_ANCHOR,LUCI_FREQ_MTWIFI)],
+            [("'2g':"+acs+auto+",'5g':"+acs+auto+",","'2g':(mtw||"+acs+")"+auto+",'5g':(mtw||"+acs+")"+auto+",")
+             for auto in ("?['auto','auto',true]:[]","?['auto','auto',{available:true}]:[]")],
+            [("L.hasSystemFeature('hostapd','11ac')&&hwmodelist.ac","(mtw||L.hasSystemFeature('hostapd','11ac'))&&hwmodelist.ac")],
+            [("L.hasSystemFeature('hostapd','11ax')&&hwmodelist.ax","(mtw||L.hasSystemFeature('hostapd','11ax'))&&hwmodelist.ax")],
             # Client mode uses netifd's normal Scan/Join and interface editor; ad-hoc is unsupported.
-            (LUCI_MODE_ANCHOR,modes),
-            (join,join+"if(uci.get('wireless',radioDev.getName(),'type')=='mtwifi')uci.set('wireless',radioDev.getName(),'channel',String(bss.channel));")]
+            [(LUCI_MODE_ANCHOR,modes)],
+            [(join,join+"if(uci.get('wireless',radioDev.getName(),'type')=='mtwifi')uci.set('wireless',radioDev.getName(),'channel',String(bss.channel));")]]
 
 
 def luci_network(js):
@@ -169,10 +178,11 @@ def luci_network(js):
 
 def luci_mtwifi(js):
     """Stock wireless.js with mtwifi encryption modes, options and frequency choices; refuses an unknown LuCI build."""
-    for anchor,new in luci_edits():
-        if new in js:continue
-        if js.count(anchor)!=1:raise ValueError('unexpected LuCI wireless.js: mtwifi patch anchor not found')
-        js=js.replace(anchor,new)
+    for alternatives in luci_edits():
+        if any(new in js for _,new in alternatives):continue
+        found=[(anchor,new) for anchor,new in alternatives if js.count(anchor)==1]
+        if len(found)!=1:raise ValueError('unexpected LuCI wireless.js: mtwifi patch anchor not found')
+        js=js.replace(*found[0])
     return js
 
 
@@ -590,7 +600,7 @@ config dhcp 'wan'
             put('etc/config/ucitrack',tree['etc/config/ucitrack'][1].decode().rstrip('\n')+"\n\nconfig passwall2\n\toption init 'passwall2'\n")
     put('etc/opkg/keys/'+FEED_KEY_ID,FEED_KEY.read_text())
     put('etc/opkg/customfeeds.conf',(tree['etc/opkg/customfeeds.conf'][1].decode() if 'etc/opkg/customfeeds.conf' in tree else '')+FEED_LINE
-        +(PASSWALL_FEEDS if PASSWALL2_DEFAULT in tree else ''))
+        +(passwall_feeds(tree) if PASSWALL2_DEFAULT in tree else ''))
     # Physical console only (kernel console=ttyS0,921600): needs the board's UART pads, unlike SSH. This is the single
     # way in if switch/network init fails, since failsafe is removed.
     if 'bin/ash' not in tree:raise ValueError('missing /bin/ash for the console shell')
